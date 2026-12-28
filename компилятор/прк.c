@@ -124,6 +124,7 @@ typedef enum {
 	TYPE_VOID,
 	TYPE_AUTO,
 	TYPE_CUSTOM,
+	TYPE_UNKNOWN,
 } Var_Type;
 
 typedef struct Ast_Node Ast_Node;
@@ -174,18 +175,18 @@ struct Ast_Node {
 
 		struct AST_BINOP {
 			enum {
-				OP_ADD,
+				OP_ADD = 0,
 				OP_SUB,
 				OP_MULT,
 				OP_DIV,
 				OP_AND,
+				OP_MOD,
 				OP_OR,
 				OP_EQ,
 				OP_GREATER,
 				OP_LESS,
 				OP_GR_OR_EQ,
 				OP_LESS_OR_EQ,
-				OP_MOD,
 			} op_type;
 			Ast_Node *lhs;
 			Ast_Node *rhs;
@@ -258,22 +259,23 @@ struct Ast_Node {
 	size_t colm;
 };
 
-typedef struct Scope Scope;
 
 typedef struct {
 	owned_utf8_string name;
 	Var_Type type;
-} Scope_Variable;
+} Symbol;
 
-struct Scope {
-	Scope *parent;
+typedef struct Symbol_Table Symbol_Table;
 
-	Scope_Variable *data;
-	size_t size;
-	size_t capc;
+struct Symbol_Table {
+	Symbol *data;
+	size_t  size;
+	size_t  capc;
+
+	Symbol_Table *parent;	
 };
 
-/*functions decl*/
+/* объявление функций */
 static char *read_file(const char *name);
 static int is_file(const char *path);
 
@@ -336,8 +338,8 @@ parser_parse_type(Token_Stack_Iter *iter, const char *path, utf8_string code);
 static Ast_Node *parser_parse_expr(
 	int min_bp, Token_Stack_Iter *iter, const char *path, utf8_string code
 );
-static Ast_Node *
-parser_parse_str(Token_Stack_Iter *iter, const char *path, utf8_string code);
+//static Ast_Node *
+//parser_parse_str(Token_Stack_Iter *iter, const char *path, utf8_string code);
 
 static Ast_Node *
 parser_parse_args(Token_Stack_Iter *iter, const char *path, utf8_string code);
@@ -371,9 +373,17 @@ static void ast_node_free(Ast_Node *node);
 static int l_binding_power(Token_Type type);
 static int r_binding_power(Token_Type type);
 
-static void scope_print(Scope *scope, int level);
+static void symbol_table(Symbol_Table *table, Ast_Node *node);
+static int symbol_table_exists(Symbol_Table *table, owned_utf8_string id);
+static void symbol_table_print(Symbol_Table *table);
 
-static Scope *analyze(Ast_Node *root, const char *path, utf8_string code);
+static void analyze(
+	Ast_Node *node, Symbol_Table *parent, const char *path, utf8_string code
+);
+static void analyze_var_reference(
+	Ast_Node *node, Symbol_Table *table, const char *path, utf8_string code
+);
+
 
 /*constants*/
 static char *keywords[] = {
@@ -393,7 +403,7 @@ static const char *Type_Names[] = {
 	[TYPE_INT_16] = "цел16",  [TYPE_INT_32] = "цел32",
 	[TYPE_STRING] = "строка", [TYPE_BOOLEAN] = "лог",
 	[TYPE_VOID] = "ничего",	  [TYPE_CUSTOM] = "пользовательский",
-	[TYPE_AUTO] = "авто",
+	[TYPE_AUTO] = "авто", [TYPE_UNKNOWN] = "неизвестный"
 };
 
 static const char *Operator_Names[] = {
@@ -1313,15 +1323,15 @@ parser_parse_expr(
 	return lhs;
 }
 
-static Ast_Node *
-parser_parse_str(Token_Stack_Iter *iter, const char *path, utf8_string code)
-{
-	stack_iter_check(iter, TOKEN_STRING, path, code);
-	return AST_NODE_NEW(
-		AST_STRING, iter->current->line, iter->current->colm,
-		iter->current->content
-	);
-}
+//static Ast_Node *
+//parser_parse_str(Token_Stack_Iter *iter, const char *path, utf8_string code)
+//{
+//	stack_iter_check(iter, TOKEN_STRING, path, code);
+//	return AST_NODE_NEW(
+//		AST_STRING, iter->current->line, iter->current->colm,
+//		iter->current->content
+//	);
+//}
 
 static Ast_Node *
 parser_parse_ret(Token_Stack_Iter *iter, const char *path, utf8_string code)
@@ -1789,6 +1799,7 @@ parser_parse_func(Token_Stack_Iter *iter, const char *path, utf8_string code)
 	);
 }
 
+// TODO: migrirovat na arena alokaciyu 
 static void
 ast_node_free(Ast_Node *node)
 {
@@ -1890,41 +1901,90 @@ ast_node_free(Ast_Node *node)
 }
 
 static void
-scope_print(Scope *scope, int level)
+symbol_table(Symbol_Table *table, Ast_Node *node)
 {
-	for (size_t i = 0; i < scope->size; ++i) {
-		printf(
-			"%*s%s: %s\n", level * 4, " ", scope->data[i].name.str,
-			Type_Names[scope->data[i].type]
+	struct AST_BLOCK b = node->as.AST_BLOCK;
+
+	for (size_t i = 0; i < b.size; ++i) {
+		switch (b.block[i]->kind) {
+		case AST_VAR_DEF: {
+			struct AST_VAR_DEF var = b.block[i]->as.AST_VAR_DEF;
+			struct AST_TYPE type = var.type->as.AST_TYPE;
+			Symbol s = (Symbol) {var.id, type.type};
+			DA_PUSH_BACK(table, s);
+			break;
+		}
+		default: /* не интересует */
+			break;
+		}
+	}
+}
+
+static int 
+symbol_table_exists(Symbol_Table *table, owned_utf8_string id)
+{
+	for (size_t i = 0; i < table->size; ++i) {
+		if (strcmp(id.str, table->data[i].name.str) == 0)
+			return 1;
+	}
+	
+	return 0;
+}
+
+static void symbol_table_print(Symbol_Table *table)
+{
+	for (size_t i = 0; i < table->size; ++i) {
+		printf("%s: %s\n",
+			table->data[i].name.str, Type_Names[table->data[i].type]
 		);
 	}
 }
 
-static Scope *
-analyze(Ast_Node *root, const char *path, utf8_string code)
-{
-	Scope *parent = malloc(sizeof(Scope));
-	parent->size = 0;
-	parent->capc = 0;
-	parent->data = NULL;
-	parent->parent = NULL;
+static void
+analyze_var_reference(
+	Ast_Node *node, Symbol_Table *table, 
+	const char *path, utf8_string code
+) {
+	if (node->kind != AST_VAR_REF)  {
+		return;
+	}
+	struct AST_VAR_REF var = node->as.AST_VAR_REF;
 
-	struct AST_BLOCK block = root->as.AST_BLOCK;
-	for (size_t i = 0; i < block.size; ++i) {
-		switch (block.block[i]->kind) {
-		case AST_VAR_DEF: {
-			struct AST_VAR_DEF data = block.block[i]->as.AST_VAR_DEF;
-			struct AST_TYPE type = data.type->as.AST_TYPE;
-			Scope_Variable var = (Scope_Variable){data.id, type.type};
-			DA_PUSH_BACK(parent, var);
-			break;
-		};
-		default: {
-			break;
-		};
+	if (symbol_table_exists(table, var.id)) { 
+		return;
+	}
+
+	error_code_fmt("Переменная не определена: %s.", (Err_Info) {
+		path, code, node->line, node->colm
+	}, var.id.str);
+}
+
+static void
+analyze(
+	Ast_Node *node, Symbol_Table *global,
+	const char *path, utf8_string code
+) {
+	struct AST_BLOCK b = node->as.AST_BLOCK;
+		
+	for (size_t i = 0; i < b.size; ++i) {
+		switch (b.block[i]->kind) {
+			case AST_VAR_REF: {
+				analyze_var_reference(b.block[i], global, path, code);
+				break;
+			}
+			case AST_BLOCK: {
+				analyze(b.block[i], global, path, code);
+				break;
+			}
+			case AST_FUN_CALL: {
+				struct AST_FUN_CALL fc = b.block[i]->as.AST_FUN_CALL;
+				analyze(fc.args_block, global, path, code);
+				break;
+			};
+			default: /* Анализу не подлежит */
+				break;
 		}
 	}
-	return parent;
 }
 
 int
@@ -1956,13 +2016,10 @@ main(int argc, char **argv)
 		printf("программа:\n");
 		ast_node_print(ast, 0);
 
-		Scope *scope = analyze(ast, argv[i], as_utf8_string(&code));
+		Symbol_Table table = {0};
+		symbol_table(&table, ast);
+		analyze(ast, &table, argv[i], as_utf8_string(&code));
 
-		printf("\nпеременные:\n");
-		scope_print(scope, 0);
-
-		DA_FREE(scope);
-		free(scope);
 		free_owned_utf8_string(&code);
 		ast_node_free(ast);
 		stack_free(&stack);
