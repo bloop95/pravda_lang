@@ -203,7 +203,7 @@ struct Ast_Node {
 		struct AST_RETURN {
 			Ast_Node *expr; // может быть NULL
 		} AST_RETURN;
-
+		
 		struct AST_FUN_CALL {
 			owned_utf8_string id;
 			Ast_Node *args_block;
@@ -2019,6 +2019,22 @@ analyze(
 				analyze_expression(value, global, path, code);	
 				break;
 			}
+			case AST_CONDITION: {
+				Ast_Node *cond = b.block[i]->as.AST_CONDITION.cond;
+				analyze_expression(cond, global, path, code);	
+				break;
+			}
+			case AST_WHILE: {
+				Ast_Node *cond = b.block[i]->as.AST_WHILE.cond;
+				analyze_expression(cond, global, path, code);	
+				break;
+			}
+			case AST_RETURN: {
+				Ast_Node *expr = b.block[i]->as.AST_RETURN.expr;
+				analyze_expression(expr, global, path, code);	
+				break;
+			}
+
 			default: /* Анализу не подлежит */
 				break;
 		}
