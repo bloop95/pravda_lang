@@ -1,4 +1,5 @@
 #include <ctype.h>
+#include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -188,8 +189,8 @@ struct Ast_Node {
 				OP_GR_OR_EQ,
 				OP_LESS_OR_EQ,
 			} op_type;
-			Ast_Node *lhs;
-			Ast_Node *rhs;
+			Ast_Node *lhs; // whaaatttt???? this is a binary tree!!!!
+			Ast_Node *rhs; 
 		} AST_BINOP;
 
 		struct AST_VAR_DEF {
@@ -258,7 +259,6 @@ struct Ast_Node {
 	size_t line;
 	size_t colm;
 };
-
 
 typedef struct {
 	owned_utf8_string name;
@@ -378,6 +378,9 @@ static int symbol_table_exists(Symbol_Table *table, owned_utf8_string id);
 static void symbol_table_print(Symbol_Table *table);
 
 static void analyze(
+	Ast_Node *node, Symbol_Table *parent, const char *path, utf8_string code
+);
+static void analyze_expression(
 	Ast_Node *node, Symbol_Table *parent, const char *path, utf8_string code
 );
 static void analyze_var_reference(
@@ -1266,7 +1269,6 @@ parser_parse_expr(
 	int min_bp, Token_Stack_Iter *iter, const char *path, utf8_string code
 )
 {
-
 	Ast_Node *lhs = NULL;
 
 	switch (iter->current->type) {
@@ -1960,6 +1962,32 @@ analyze_var_reference(
 }
 
 static void
+analyze_expression(
+	Ast_Node *node, Symbol_Table *table,
+	const char *path, utf8_string code
+) {
+	if (!node) return;
+
+	switch (node->kind) {
+		case AST_VAR_REF: {
+			analyze_var_reference(node, table, path, code);
+			break;
+		}
+		case AST_BINOP: {
+			struct AST_BINOP binop = node->as.AST_BINOP;
+			if (binop.lhs)
+				analyze_expression(binop.lhs, table, path, code);
+			if (binop.rhs)
+				analyze_expression(binop.rhs, table, path, code);		
+			break;
+		}
+		default: {
+			break;
+		}
+	}	
+}
+
+static void
 analyze(
 	Ast_Node *node, Symbol_Table *global,
 	const char *path, utf8_string code
@@ -1980,7 +2008,17 @@ analyze(
 				struct AST_FUN_CALL fc = b.block[i]->as.AST_FUN_CALL;
 				analyze(fc.args_block, global, path, code);
 				break;
-			};
+			}
+			case AST_VAR_DEF: {
+				Ast_Node *value = b.block[i]->as.AST_VAR_DEF.value;
+				analyze_expression(value, global, path, code);	
+				break;
+			}
+			case AST_VAR_REAS: {
+				Ast_Node *value = b.block[i]->as.AST_VAR_REAS.value;
+				analyze_expression(value, global, path, code);	
+				break;
+			}
 			default: /* Анализу не подлежит */
 				break;
 		}
