@@ -1,3 +1,12 @@
+/*
+	следующая задача - реализовать стек ошибок.
+	лексер -> процесс(комим ошибки)
+	парсер -> проверка_наличия_ошибок_в_стеке() -> процесс(копим ошибки)
+	сем_анализ -> проверка_наличия_ошибок_в_стеке() -> процесс(копим ошибки)
+	кодогенерация
+ */
+
+
 #include <ctype.h>
 #include <assert.h>
 #include <stdarg.h>
@@ -287,7 +296,7 @@ struct Symbol_Table {
 	size_t  size;
 	size_t  capc;
 
-	Symbol_Table *parent;	
+//	Symbol_Table *parent;	
 };
 
 /* объявление функций */
@@ -388,10 +397,13 @@ static void ast_node_free(Ast_Node *node);
 static int l_binding_power(Token_Type type);
 static int r_binding_power(Token_Type type);
 
-static void symbol_table(Symbol_Table *table, Ast_Node *node);
+static void symbol_table(
+	Symbol_Table *table, Ast_Node *node, const char *path, utf8_string code
+);
 static int symbol_table_exists_var(Symbol_Table *table, owned_utf8_string id);
-static Symbol_Function symbol_table_exists_func(Symbol_Table *table, owned_utf8_string id);
+static struct Symbol_Function *symbol_table_exists_func(Symbol_Table *table, owned_utf8_string id);
 static void symbol_table_print(Symbol_Table *table);
+static void symbol_table_free(Symbol_Table *table);
 
 static void analyze(
 	Ast_Node *node, Symbol_Table *parent, const char *path, utf8_string code
@@ -1919,7 +1931,10 @@ ast_node_free(Ast_Node *node)
 }
 
 static void
-symbol_table(Symbol_Table *table, Ast_Node *node)
+symbol_table(
+	Symbol_Table *table, Ast_Node *node,
+	const char *path, utf8_string code
+)
 {
 	struct AST_BLOCK b = node->as.AST_BLOCK;
 
@@ -1928,18 +1943,34 @@ symbol_table(Symbol_Table *table, Ast_Node *node)
 		case AST_VAR_DEF: {
 			struct AST_VAR_DEF var = b.block[i]->as.AST_VAR_DEF;
 			struct AST_TYPE type = var.type->as.AST_TYPE;
-			Symbol s = (Symbol) {.kind = SYMBOL_VARIABLE, .as.variable = (struct Symbol_Variable){var.id, type.type}};
+			Symbol s = (Symbol) {.kind = SYMBOL_VARIABLE, .as.variable = 
+				(struct Symbol_Variable){var.id, type.type}
+			};
 			DA_PUSH_BACK(table, s);
 			break;
 		}
-		case AST_FUN_CALL: {
-			struct AST_FUN_CALL var = b.block[i]->as.AST_FUN_CALL;
-			Symbol s = (Symbol) {.kind = SYMBOL_FUNCTION, .as.function = (struct Symbol_Function){
-				var.id, (Symbol_Variable){ NULL, 0, 0 }
-			}};
+		case AST_FUN: {
+			struct AST_FUN func = b.block[i]->as.AST_FUN;
+			if (symbol_table_exists_func(table, func.id)) {
+				error_code_fmt("Переопределение существующей функции: '%s' "
+					"невозможно.", (Err_Info) {
+						path, code, node->line, node->colm
+					}, func.id.str
+				 );
+				break;
+			}
 
-			for (size_t i = 0; i < var.args_block->size; ++i) {
-				DA_PUSH_BACK(s.as.function.block, (Symbol_Variable){var.args_block->block[i].id, });
+			Symbol s = (Symbol) {.kind = SYMBOL_FUNCTION, .as.function = 
+				(struct Symbol_Function){ func.id, NULL, 0, 0 }
+			};
+
+			for (size_t i = 0; i < func.args->as.AST_BLOCK.size; ++i) {
+				struct Symbol_Variable var_symb = (struct Symbol_Variable){ 
+					func.args->as.AST_BLOCK.block[i]->as.AST_FUN_VAR.id,
+					func.args->as.AST_BLOCK.block[i]->as.AST_FUN_VAR.type->as
+						.AST_TYPE.type,
+				};
+				DA_PUSH_BACK(&s.as.function, var_symb);
 			}
 			DA_PUSH_BACK(table, s);
 			break;
@@ -1950,11 +1981,26 @@ symbol_table(Symbol_Table *table, Ast_Node *node)
 	}
 }
 
+static void
+symbol_table_free(Symbol_Table *table)
+{
+	for (size_t i = 0; i < table->size; ++i) {
+		switch(table->data[i].kind)	{
+			case SYMBOL_FUNCTION:
+				DA_FREE(&table->data[i].as.function);
+				break;
+			default: break;
+		}
+	}
+	
+	DA_FREE(table);
+}
+
 static int 
 symbol_table_exists_var(Symbol_Table *table, owned_utf8_string id)
 {
 	for (size_t i = 0; i < table->size; ++i) {
-		if (data[i].kind != SYMBOL_VARIABLE) continue;		
+		if (table->data[i].kind != SYMBOL_VARIABLE) continue;		
 		if (strcmp(id.str, table->data[i].as.variable.name.str) == 0)
 			return 1;
 	}
@@ -1962,13 +2008,14 @@ symbol_table_exists_var(Symbol_Table *table, owned_utf8_string id)
 	return 0;
 }
 
-static Symbol_Function *
+static struct Symbol_Function *
 symbol_table_exists_func(Symbol_Table *table, owned_utf8_string id) 
 {
 	for (size_t i = 0; i < table->size; ++i) {
-		if (data[i].kind != SYMBOL_FUNCTION) continue;		
-		if (strcmp(id.str, table->data[i].as.function.name.str) == 0)
-			return &data[i].as.function; // TODO эТо Легально?
+		if (table->data[i].kind != SYMBOL_FUNCTION) continue;
+		if (strcmp(id.str, table->data[i].as.function.name.str) == 0) {
+			return &table->data[i].as.function; // TODO эТо Легально?
+		}
 	}
 	
 	return NULL;
@@ -2005,23 +2052,25 @@ static void
 analyze_func_call(
 	Ast_Node *node, Symbol_Table *table, 
 	const char *path, utf8_string code
-) {
-
+)
+{
 	if (node->kind != AST_FUN_CALL) return;
 	struct AST_FUN_CALL call = node->as.AST_FUN_CALL;
-	struct Symbol_Function *func = NULL;
-	
-	if (!(func = analyze_func_call(node, table)) {
+	struct Symbol_Function *func = symbol_table_exists_func(
+		table, node->as.AST_FUN_CALL.id
+	);
+
+	if (!func) {
 		error_code_fmt("Функция не объявлена: %s", 
 			(Err_Info){path, code, node->line, node->colm},
 			call.id.str
 		);
 	}
 
-	if (func->size != call.args_block->size) {
+	if (func->size != call.args_block->as.AST_BLOCK.size) {
 		error_code_fmt("Не совпадает кол-во аргументов функции: %s, Ожидалось: %zu, Полученно: %zu", 
 			(Err_Info){path, code, node->line, node->colm},
-			call.id.str, func->size, call.args_block->size
+			call.id.str, func->size, call.args_block->as.AST_BLOCK.size
 		);
 	}
 }
@@ -2039,7 +2088,7 @@ analyze_expression(
 			break;
 		}
 		case AST_FUN_CALL: {
-			// TODO
+			analyze_func_call(node, table, path, code);
 			break;
 		}
 		case AST_BINOP: {
@@ -2076,6 +2125,7 @@ analyze(
 			}
 			case AST_FUN_CALL: {
 				struct AST_FUN_CALL fc = b.block[i]->as.AST_FUN_CALL;
+				analyze_func_call(b.block[i], global, path, code);
 				analyze(fc.args_block, global, path, code);
 				break;
 			}
@@ -2145,9 +2195,10 @@ main(int argc, char **argv)
 		ast_node_print(ast, 0);
 
 		Symbol_Table table = {0};
-		symbol_table(&table, ast);
+		symbol_table(&table, ast, argv[i], as_utf8_string(&code));
 		analyze(ast, &table, argv[i], as_utf8_string(&code));
 
+		symbol_table_free(&table);
 		free_owned_utf8_string(&code);
 		ast_node_free(ast);
 		stack_free(&stack);
