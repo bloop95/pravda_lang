@@ -389,7 +389,8 @@ static int l_binding_power(Token_Type type);
 static int r_binding_power(Token_Type type);
 
 static void symbol_table(Symbol_Table *table, Ast_Node *node);
-static int symbol_table_exists(Symbol_Table *table, owned_utf8_string id);
+static int symbol_table_exists_var(Symbol_Table *table, owned_utf8_string id);
+static Symbol_Function symbol_table_exists_func(Symbol_Table *table, owned_utf8_string id);
 static void symbol_table_print(Symbol_Table *table);
 
 static void analyze(
@@ -1931,6 +1932,18 @@ symbol_table(Symbol_Table *table, Ast_Node *node)
 			DA_PUSH_BACK(table, s);
 			break;
 		}
+		case AST_FUN_CALL: {
+			struct AST_FUN_CALL var = b.block[i]->as.AST_FUN_CALL;
+			Symbol s = (Symbol) {.kind = SYMBOL_FUNCTION, .as.function = (struct Symbol_Function){
+				var.id, (Symbol_Variable){ NULL, 0, 0 }
+			}};
+
+			for (size_t i = 0; i < var.args_block->size; ++i) {
+				DA_PUSH_BACK(s.as.function.block, (Symbol_Variable){var.args_block->block[i].id, });
+			}
+			DA_PUSH_BACK(table, s);
+			break;
+		}
 		default: /* не интересует */
 			break;
 		}
@@ -1938,10 +1951,10 @@ symbol_table(Symbol_Table *table, Ast_Node *node)
 }
 
 static int 
-symbol_table_exists(Symbol_Table *table, owned_utf8_string id)
+symbol_table_exists_var(Symbol_Table *table, owned_utf8_string id)
 {
 	for (size_t i = 0; i < table->size; ++i) {
-		
+		if (data[i].kind != SYMBOL_VARIABLE) continue;		
 		if (strcmp(id.str, table->data[i].as.variable.name.str) == 0)
 			return 1;
 	}
@@ -1949,6 +1962,17 @@ symbol_table_exists(Symbol_Table *table, owned_utf8_string id)
 	return 0;
 }
 
+static Symbol_Function *
+symbol_table_exists_func(Symbol_Table *table, owned_utf8_string id) 
+{
+	for (size_t i = 0; i < table->size; ++i) {
+		if (data[i].kind != SYMBOL_FUNCTION) continue;		
+		if (strcmp(id.str, table->data[i].as.function.name.str) == 0)
+			return &data[i].as.function; // TODO эТо Легально?
+	}
+	
+	return NULL;
+}
 static void symbol_table_print(Symbol_Table *table)
 {
 	for (size_t i = 0; i < table->size; ++i) {
@@ -1968,13 +1992,38 @@ analyze_var_reference(
 	}
 	struct AST_VAR_REF var = node->as.AST_VAR_REF;
 
-	if (symbol_table_exists(table, var.id)) { 
+	if (symbol_table_exists_var(table, var.id)) { 
 		return;
 	}
 
 	error_code_fmt("Переменная не определена: %s.", (Err_Info) {
 		path, code, node->line, node->colm
 	}, var.id.str);
+}
+
+static void
+analyze_func_call(
+	Ast_Node *node, Symbol_Table *table, 
+	const char *path, utf8_string code
+) {
+
+	if (node->kind != AST_FUN_CALL) return;
+	struct AST_FUN_CALL call = node->as.AST_FUN_CALL;
+	struct Symbol_Function *func = NULL;
+	
+	if (!(func = analyze_func_call(node, table)) {
+		error_code_fmt("Функция не объявлена: %s", 
+			(Err_Info){path, code, node->line, node->colm},
+			call.id.str
+		);
+	}
+
+	if (func->size != call.args_block->size) {
+		error_code_fmt("Не совпадает кол-во аргументов функции: %s, Ожидалось: %zu, Полученно: %zu", 
+			(Err_Info){path, code, node->line, node->colm},
+			call.id.str, func->size, call.args_block->size
+		);
+	}
 }
 
 static void
@@ -1987,6 +2036,10 @@ analyze_expression(
 	switch (node->kind) {
 		case AST_VAR_REF: {
 			analyze_var_reference(node, table, path, code);
+			break;
+		}
+		case AST_FUN_CALL: {
+			// TODO
 			break;
 		}
 		case AST_BINOP: {
