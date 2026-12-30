@@ -261,8 +261,23 @@ struct Ast_Node {
 };
 
 typedef struct {
-	owned_utf8_string name;
-	Var_Type type;
+	enum {
+		SYMBOL_VARIABLE,
+		SYMBOL_FUNCTION,
+	} kind;
+	union {
+		struct Symbol_Variable {
+			owned_utf8_string name;
+			Var_Type type;
+		} variable; 
+		struct Symbol_Function {
+			owned_utf8_string name;
+
+			struct Symbol_Variable *data;	
+			size_t size;
+			size_t capc;
+		} function; 
+	} as;
 } Symbol;
 
 typedef struct Symbol_Table Symbol_Table;
@@ -1912,7 +1927,7 @@ symbol_table(Symbol_Table *table, Ast_Node *node)
 		case AST_VAR_DEF: {
 			struct AST_VAR_DEF var = b.block[i]->as.AST_VAR_DEF;
 			struct AST_TYPE type = var.type->as.AST_TYPE;
-			Symbol s = (Symbol) {var.id, type.type};
+			Symbol s = (Symbol) {.kind = SYMBOL_VARIABLE, .as.variable = (struct Symbol_Variable){var.id, type.type}};
 			DA_PUSH_BACK(table, s);
 			break;
 		}
@@ -1926,7 +1941,8 @@ static int
 symbol_table_exists(Symbol_Table *table, owned_utf8_string id)
 {
 	for (size_t i = 0; i < table->size; ++i) {
-		if (strcmp(id.str, table->data[i].name.str) == 0)
+		
+		if (strcmp(id.str, table->data[i].as.variable.name.str) == 0)
 			return 1;
 	}
 	
@@ -1937,7 +1953,7 @@ static void symbol_table_print(Symbol_Table *table)
 {
 	for (size_t i = 0; i < table->size; ++i) {
 		printf("%s: %s\n",
-			table->data[i].name.str, Type_Names[table->data[i].type]
+			table->data[i].as.variable.name.str, Type_Names[table->data[i].as.variable.type]
 		);
 	}
 }
@@ -1992,6 +2008,7 @@ analyze(
 	Ast_Node *node, Symbol_Table *global,
 	const char *path, utf8_string code
 ) {
+	if (!node) return;
 	struct AST_BLOCK b = node->as.AST_BLOCK;
 		
 	for (size_t i = 0; i < b.size; ++i) {
@@ -2020,13 +2037,17 @@ analyze(
 				break;
 			}
 			case AST_CONDITION: {
-				Ast_Node *cond = b.block[i]->as.AST_CONDITION.cond;
-				analyze_expression(cond, global, path, code);	
+				struct AST_CONDITION cond = b.block[i]->as.AST_CONDITION;
+				analyze_expression(cond.cond, global, path, code);	
+				analyze(cond.body, global, path, code);	
+				analyze(cond.elifs, global, path, code);	
+				analyze(cond.else_, global, path, code);	
 				break;
 			}
 			case AST_WHILE: {
-				Ast_Node *cond = b.block[i]->as.AST_WHILE.cond;
-				analyze_expression(cond, global, path, code);	
+				struct AST_WHILE whle = b.block[i]->as.AST_WHILE;
+				analyze_expression(whle.cond, global, path, code);	
+				analyze(whle.body, global, path, code);	
 				break;
 			}
 			case AST_RETURN: {
